@@ -3374,7 +3374,7 @@ function ordOpenDrill(kind){
     supply:{title:'全省供應率｜第二層商品別分析',sub:'主要商品別實績月推移｜各商品月目標虛線｜Tooltip 目標優先、去年同期備援',kpi:'全省供應率明細',unit:'%'},
     bo:{title:'BO 點數｜第二層商品別分析',sub:'主要商品別實績月推移｜無目標時 Tooltip 顯示去年同期',kpi:'BO點數明細',unit:'點'},
     future:{title:'期貨庫存金額｜第二層商品別分析',sub:'商品別＋來源別月推移｜A 的三個來源在同一圖表比較',kpi:'期貨金額',unit:'元'},
-    aclass:{title:'A類庫存金額｜第二層來源別分析',sub:'來源1／來源3／來源4實績月推移｜Tooltip 目標優先、去年同期備援',kpi:'A類庫存',unit:'元'}
+    aclass:{title:'A類庫存金額｜第二層來源別分析',sub:'來源1／來源3／來源4實績與月目標比較｜綠色虛線為目標',kpi:'A類庫存',unit:'元'}
   }[kind];
   if(!cfg)return;
   title.textContent=cfg.title; sub.textContent=cfg.sub; modal.classList.remove('hidden');
@@ -3433,13 +3433,26 @@ function ordOpenDrill(kind){
     const unique=[...new Set(daily.map(d=>Number(d.target).toFixed(4)))];
     return unique.length===1?Number(unique[0]):null; // 同月目標不一致時不擅自決定
   };
+  // A類來源別目標：已匯入的正式月報優先；缺漏時使用需給日報的年度目標表。
+  // 僅依同年、同月、同來源匹配，禁止跨月複製或將實績當目標。
+  const aclassTargetFor=(m,n)=>{
+    const official=cur.filter(d=>d.month===m && groupItem(d)===n && d.target!=null && Number.isFinite(Number(d.target)));
+    if(official.length){
+      const values=[...new Set(official.map(d=>Number(d.target)))];
+      return values.length===1?values[0]:null;
+    }
+    const fromDaily=orderDailyIntegratedRows.filter(d=>Number(d.year)===Number(state.year) && Number(d.month)===m && d.kpi==='A類進口別月目標' && String(d.item||'').trim()===n && d.actual!=null && Number.isFinite(Number(d.actual)));
+    if(!fromDaily.length)return null;
+    const values=[...new Set(fromDaily.map(d=>Number(d.actual)))];
+    return values.length===1?values[0]:null;
+  };
   // V31.7｜累計第二層比照單月：各商品/來源獨立小多圖與獨立Y軸。
   const avgOf=n=>{const vs=months.map(m=>value(cur,m,n)).filter(v=>v!==null&&Number.isFinite(Number(v)));return vs.length?vs.reduce((a,b)=>a+Number(b),0)/vs.length:0;};
   const aSources=kind==='future'?['A-1','A-3','A-4'].filter(n=>active.includes(n)):[];
   // V36.5｜全省供應率商品別第二層固定依商品代碼 A～Z、0～9 排序，其他分析維持原排名規則。
   const supplyCodeRank=n=>{const c=itemCode(n).toUpperCase().charAt(0);return /^[A-Z]$/.test(c)?c.charCodeAt(0)-65:/^[0-9]$/.test(c)?26+Number(c):99;};
   const shown=kind==='aclass'?['來源1','來源3','來源4'].filter(n=>active.includes(n)) : kind==='future' ? [...(aSources.length?['A來源別']:[]), ...active.filter(n=>!aSources.includes(n)).sort((a,b)=>avgOf(b)-avgOf(a)).slice(0,3)] : kind==='supply' ? [...active].sort((a,b)=>supplyCodeRank(a)-supplyCodeRank(b)||a.localeCompare(b,'zh-TW')).slice(0,8) : [...active].sort((a,b)=>avgOf(b)-avgOf(a)).slice(0,4);
-  sub.textContent=`${state.year}年1～${state.month}月｜${kind==='future'?'A 三來源同圖比較，其餘商品獨立':'商品／來源別'}月推移｜獨立Y軸｜${kind==='supply'?'綠色虛線＝商品目標（有資料時顯示）':'Tooltip 顯示目標或去年同期'}`;
+  sub.textContent=`${state.year}年1～${state.month}月｜${kind==='future'?'A 三來源同圖比較，其餘商品獨立':'商品／來源別'}月推移｜獨立Y軸｜${kind==='supply'||kind==='aclass'?'綠色虛線＝各來源／商品月目標（有資料時顯示）':'Tooltip 顯示目標或去年同期'}`;
   const cols=2, rowsN=Math.max(1,Math.ceil(shown.length/cols));
   const top0=58,bottom=34,gapY=42,usable=Math.max(240,el.clientHeight-top0-bottom-gapY*(rowsN-1)),gh=Math.max(105,Math.floor(usable/rowsN));
   const grids=[],xAxes=[],yAxes=[],series=[],titles=[];
@@ -3457,12 +3470,20 @@ function ordOpenDrill(kind){
       const targets=months.map(m=>supplyTargetFor(m,n));
       if(targets.some(v=>v!==null))series.push({name:n+' 月目標',type:'line',xAxisIndex:i,yAxisIndex:i,data:targets,connectNulls:false,symbol:'none',silent:true,tooltip:{show:false},lineStyle:{color:'#65a30d',type:'dashed',width:2},itemStyle:{color:'#65a30d'},z:2});
     }
+    if(kind==='aclass'){
+      const targets=months.map(m=>aclassTargetFor(m,n));
+      if(targets.some(v=>v!==null))series.push({
+        name:n+' 月目標',type:'line',xAxisIndex:i,yAxisIndex:i,data:targets,
+        connectNulls:false,symbol:'none',silent:true,tooltip:{show:false},
+        lineStyle:{color:'#65a30d',type:'dashed',width:2},itemStyle:{color:'#65a30d'},z:2
+      });
+    }
     titles.push({text:n==='A來源別'?'A｜來源1・來源3・來源4':n,left,top:Math.max(8,top-28),textStyle:{fontSize:13,fontWeight:700,color:'#334155'}});
   });
   ordDrillChart.setOption({
     tooltip:{trigger:'item',confine:true,appendToBody:false,extraCssText:'max-width:270px;white-space:normal;',formatter:p=>{
       if(!p||p.value===null||p.value===undefined)return'';
-      const m=parseInt(String(p.name)),n=p.seriesName,a=Number(p.value),t=kind==='supply'?supplyTargetFor(m,n):value(cur,m,n,'target'),l=value(prev,m,n,'actual');
+      const m=parseInt(String(p.name)),n=p.seriesName,a=Number(p.value),t=kind==='supply'?supplyTargetFor(m,n):kind==='aclass'?aclassTargetFor(m,n):value(cur,m,n,'target'),l=value(prev,m,n,'actual');
       return `<b>${state.year}年${m}月</b><br>${ordDetailTooltipLine(n,a,t,l,cfg.unit)}`;
     }},legend:{show:false},title:titles,grid:grids,xAxis:xAxes,yAxis:yAxes,series
   });
