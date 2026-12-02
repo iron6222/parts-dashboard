@@ -68,6 +68,8 @@ def main():
                     validate(parsed, f'daily/{path.name}')
                     dates=[]
                     for r in parsed:
+                        if r.get('kpi')=='A類進口別月目標':
+                            continue  # 年度目標為月份資料，不參與日報截止日期判斷
                         y,m,d=(int(r['year']),int(r['month']),int(r['day'])) if r.get('day') is not None else map(int,r['item'].split('/'))
                         dates.append(_date(y,m,d))
                     latest=max(dates)
