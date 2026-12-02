@@ -310,6 +310,32 @@ def convert(path):
             out.append(dict(year=cutoff.year,month=cutoff.month,kpi='A類進口別月平均',
                 item='來源'+imp,actual=avg,target=None,last=None,unit='元',
                 source=path.name+'／附件一 Average'))
+    # 完整月份：附件二第一區 Average 是正式「期貨金額」月平均，不能取月底值。
+    # 第一區止於第一個「合計」，不得納入第二區 D/LEXUS。
+    if cutoff.day == calendar.monthrange(cutoff.year, cutoff.month)[1]:
+        avg_headers=[cell.column for cell in future[4] if str(cell.value or '').strip().lower()=='average']
+        if len(set(avg_headers))!=1:
+            raise ValueError(f'{path.name}：附件二第一區找不到唯一 Average 欄')
+        avcol=avg_headers[0]
+        first_total=next((r for r in range(6,future.max_row+1)
+                          if str(future.cell(r,1).value or '').strip()=='合計'),None)
+        if first_total is None:raise ValueError(f'{path.name}：附件二第一區缺少合計')
+        future_averages=[]
+        for row_no in range(6,first_total):
+            product=str(future.cell(row_no,1).value or '').strip().upper()
+            import_code=str(future.cell(row_no,2).value or '').strip()
+            if not product or not import_code:continue
+            val=number(future.cell(row_no,avcol).value)
+            if val is None or val<0:raise ValueError(f'{path.name}：附件二 {product}-{import_code} Average 無效')
+            future_averages.append((f'{product}-{import_code}',val))
+        if len({key for key,_ in future_averages})!=len(future_averages):
+            raise ValueError(f'{path.name}：附件二第一區重複商品/進口別')
+        total=number(future.cell(first_total,avcol).value)
+        if total is None or abs(sum(v for _,v in future_averages)-total)>max(1,abs(total)*0.00001):
+            raise ValueError(f'{path.name}：附件二第一區 Average 與合計不相符')
+        for item,actual in future_averages:
+            out.append(dict(year=cutoff.year,month=cutoff.month,kpi='期貨第一區月平均',
+                item=item,actual=actual,target=None,last=None,unit='元',source=path.name+'／附件二第一區 Average'))
     # A 類各進口別年度月目標：同一份日報內有獨立目標工作表。
     # 逐月依月份標題搜尋，不使用固定欄位，也不將目標加到實績。
     target_sheet_name='A類各進口別庫存金額目標'
