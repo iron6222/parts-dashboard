@@ -41,7 +41,7 @@ def _metric(out,ws,header_row,start_col,data_row,kpi,unit,source,cutoff,validato
             first_valid[key]=min(first_valid.get(key,dt),dt)
     for col,dt,v in dated:
         # 供應率 0% 是已發布日期的有效資料（如休假日），不可跳過。
-        if kpi!='全省供應率日推移' and dt<first_valid.get((dt.year,dt.month),date.max): continue
+        if kpi not in ('全省供應率日推移','BO點數日推移') and dt<first_valid.get((dt.year,dt.month),date.max): continue
         if v is None: continue
         if validator and not validator(v): continue
         out.append(dict(year=dt.year,month=dt.month,kpi=kpi,
