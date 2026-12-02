@@ -273,6 +273,43 @@ def convert(path):
             out.append(dict(year=dt.year,month=dt.month,day=dt.day,kpi='A類庫存日明細',
                 item='來源'+imp,actual=v,target=number(a.cell(row,3).value),last=None,
                 unit='元',source=path.name))
+    # 月末日報的 Average 是正式月平均（不是 11/30 期末值）。
+    # 僅當截止日為該月最後一天才發布為「已完成月份」的月平均。
+    # 依 Average 標題及進口別定位，不硬編 AI6:AI8。
+    import calendar
+    if cutoff.day == calendar.monthrange(cutoff.year, cutoff.month)[1]:
+        average_cols=[]
+        for header in a.iter_rows(min_row=1,max_row=min(5,a.max_row)):
+            for cell in header:
+                if str(cell.value or '').strip().casefold() == 'average':
+                    average_cols.append(cell.column)
+        if len(set(average_cols)) != 1:
+            raise ValueError(f'{path.name}：附件一找不到唯一 Average 欄')
+        avg_col=average_cols[0]
+        averages={}
+        # 限定第一個「商品別／進口別」表格，避免工作表下方其他區塊重複來源編號。
+        heading_rows=[r for r in range(1,min(a.max_row,15)+1)
+                      if '商品別' in str(a.cell(r,1).value or '')
+                      and '進口別' in str(a.cell(r,2).value or '')]
+        if not heading_rows:raise ValueError(f'{path.name}：找不到附件一來源別表頭')
+        start_row=heading_rows[0]+1
+        end_row=next((r for r in range(start_row,min(a.max_row,start_row+20)+1)
+                     if '總計' in str(a.cell(r,1).value or '')),None)
+        if end_row is None:raise ValueError(f'{path.name}：無法辨識附件一來源別總計列')
+        for row in range(start_row,end_row):
+            if str(a.cell(row,1).value or '').strip().upper()!='A': continue
+            imp=str(a.cell(row,2).value or '').strip()
+            if imp not in ('1','3','4'): continue
+            if imp in averages:raise ValueError(f'{path.name}：附件一來源{imp}重複')
+            avg=number(a.cell(row,avg_col).value)
+            if avg is None or avg<0: raise ValueError(f'{path.name}：附件一來源{imp}的Average無效')
+            averages[imp]=avg
+        if set(averages)!=set(('1','3','4')):
+            raise ValueError(f'{path.name}：附件一Average缺少A類來源1/3/4')
+        for imp,avg in averages.items():
+            out.append(dict(year=cutoff.year,month=cutoff.month,kpi='A類進口別月平均',
+                item='來源'+imp,actual=avg,target=None,last=None,unit='元',
+                source=path.name+'／附件一 Average'))
     # A 類各進口別年度月目標：同一份日報內有獨立目標工作表。
     # 逐月依月份標題搜尋，不使用固定欄位，也不將目標加到實績。
     target_sheet_name='A類各進口別庫存金額目標'
