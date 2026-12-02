@@ -273,6 +273,43 @@ def convert(path):
             out.append(dict(year=dt.year,month=dt.month,day=dt.day,kpi='A類庫存日明細',
                 item='來源'+imp,actual=v,target=number(a.cell(row,3).value),last=None,
                 unit='元',source=path.name))
+    # A 類各進口別年度月目標：同一份日報內有獨立目標工作表。
+    # 逐月依月份標題搜尋，不使用固定欄位，也不將目標加到實績。
+    target_sheet_name='A類各進口別庫存金額目標'
+    if target_sheet_name in wb.sheetnames:
+        tws=wb[target_sheet_name]
+        month_columns={}
+        for tr in tws.iter_rows(min_row=1,max_row=min(5,tws.max_row)):
+            seen={}
+            for cell in tr:
+                raw=cell.value
+                try: month=int(raw)
+                except (TypeError,ValueError): continue
+                if 1<=month<=12 and (isinstance(raw,(int,float)) or str(raw).strip()==str(month)):
+                    seen[month]=cell.column
+            if len(seen)==12:
+                month_columns=seen
+                break
+        if not month_columns:
+            raise ValueError(f'{path.name}：A類來源別月目標缺少完整的 1～12 月標題')
+        source_rows={}
+        for tr in tws.iter_rows(min_row=1,max_row=tws.max_row):
+            label=str(tr[0].value or '').strip().upper().replace(' ','')
+            m=re.match(r'^A([134])(?:TMC|KZ|TMAP|$)',label)
+            if m:
+                if m.group(1) in source_rows:
+                    raise ValueError(f'{path.name}：A類月目標來源{m.group(1)}重複')
+                source_rows[m.group(1)]=tr[0].row
+        if set(source_rows)!=set(('1','3','4')):
+            raise ValueError(f'{path.name}：A類月目標缺少來源1/3/4')
+        for imp,row in sorted(source_rows.items()):
+            for mo,col in sorted(month_columns.items()):
+                target=number(tws.cell(row,col).value)
+                if target is None or target<0:
+                    raise ValueError(f'{path.name}：來源{imp} {mo}月目標無效')
+                out.append(dict(year=cutoff.year,month=mo,kpi='A類進口別月目標',
+                    item='來源'+imp,actual=target,target=None,last=None,unit='元',
+                    source=path.name+'／'+target_sheet_name))
     # 期貨第一區 TOYOTA 商品別+進口別；零值為有效值，不可略過。
     future_product_names={'A':'A 豐田','N':'N 用品補修件'}
     for col,dt in _dates(future,4,3):
