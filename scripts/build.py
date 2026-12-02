@@ -1,4 +1,4 @@
-import argparse,datetime,sys
+import argparse,datetime,sys,re
 from common import *
 from convert_yangmei import convert as yangmei
 from convert_taichung import convert as taichung
@@ -29,9 +29,36 @@ def main():
         accepted=[]
         rejected=[]
         if area == 'daily':
+            # Archived Excel reports are cumulative snapshots. Only the newest report
+            # covering each reporting month is needed; Dec 1 belongs to November.
+            # This also prevents repeatedly opening dozens of near-identical files.
+            from datetime import date as _select_date, timedelta as _timedelta
+            latest_by_month={}
+            undated=[]
+            for candidate_path in paths:
+                m=re.search(r'-(\d{1,2})-(\d{1,2})(?:\s*\(\d+\))?$',candidate_path.stem)
+                if not m:
+                    undated.append(candidate_path);continue
+                report_month,report_day=map(int,m.groups())
+                # Infer calendar year from the current reporting window and nearby dates.
+                today=_select_date.today()
+                options=[]
+                for year in (today.year-1,today.year,today.year+1):
+                    try: options.append(_select_date(year,report_month,report_day))
+                    except ValueError: pass
+                if not options:
+                    undated.append(candidate_path);continue
+                report_date=min(options,key=lambda d:abs((d-today).days))
+                period=(report_date-_timedelta(days=1)).strftime('%Y-%m')
+                old=latest_by_month.get(period)
+                if old is None or (report_date,candidate_path.name)>(old[0],old[1].name):
+                    latest_by_month[period]=(report_date,candidate_path)
+            # Keep a legacy non-dated file only if there is no dated file.
+            paths=[v[1] for v in latest_by_month.values()]
+            if not paths:paths=undated
+            print('日報各月最新快照：',', '.join(x.name for x in paths),flush=True)
             # 單份日報故障不可拖垮其他模組；但不可讓舊日報覆蓋較新的正式資料。
             # 每份報表各自解析，僅保留成功解析且符合資料日期的版本。
-            import re
             from datetime import date as _date
             candidates=[]
             for path in paths:
@@ -89,7 +116,20 @@ def main():
             if candidates:
                 # 優先採用資料截止日最新的一份完整日報，避免同月份舊資料覆蓋新資料。
                 latest,path,rows=max(candidates,key=lambda x:(x[0],x[1].name))
-                accepted=[path.name]
+                # Select the newest validated snapshot independently for each month.
+                # The most recent December report must not erase November history.
+                by_month={}
+                for report_cutoff,report_path,parsed in sorted(candidates,key=lambda x:(x[0],x[1].name)):
+                    grouped={}
+                    for r in parsed:
+                        key=(int(r['year']),int(r['month']))
+                        grouped.setdefault(key,[]).append(r)
+                    for period,period_rows in grouped.items():
+                        old=by_month.get(period)
+                        if old is None or report_cutoff>=old[0]:
+                            by_month[period]=(report_cutoff,period_rows,report_path.name)
+                rows=[r for _cutoff,part,_name in by_month.values() for r in part]
+                accepted=[v[2] for v in by_month.values()]
                 existing=load_json(ROOT/'data'/'ordering_daily.json',{}).get('rows',[])
                 if existing:
                     existing_dates=[]
@@ -101,6 +141,11 @@ def main():
                     if existing_dates and max(existing_dates)>latest:
                         print(f'警告：既有 JSON 截止日 {max(existing_dates)} 比新檔 {latest} 晚，保留既有 JSON',flush=True)
                         rows=[]
+                    else:
+                        # Only merge an existing month if it is newer than our snapshot;
+                        # otherwise a validated full-month snapshot takes precedence.
+                        months={(r['year'],r['month']) for r in rows}
+                        rows.extend(r for r in existing if (r['year'],r['month']) not in months)
                 if rows:
                     rows=list({(r['year'],r['month'],r.get('day'),r['kpi'],r['item']):r for r in rows}.values());validate(rows,area)
                     data[area]=rows
@@ -143,6 +188,40 @@ def main():
             reports['kpi_months']={'count':len(official),'files':[p.name for p in kpi_paths]}
         else:
             print('警告：沒有正式 KPI Excel；未匯入其他統計標準的庫存月數',flush=True)
+    # Completed-month monetary KPI fallback from a verified daily Excel snapshot.
+    # Preserve pre-existing official monthly rows, history, targets and other KPIs.
+    if 'daily' in data:
+        from datetime import date as _date, timedelta as _td
+        daily_rows=data['daily']
+        periods=sorted({(int(r['year']),int(r['month'])) for r in daily_rows})
+        monthly_rows=data.get('monthly')
+        if monthly_rows is None:
+            existing_monthly=load_json(ROOT/'data'/'ordering_monthly.json',{}).get('rows',[])
+            monthly_rows=list(existing_monthly) if existing_monthly else None
+        if monthly_rows is not None:
+            additions=[]
+            for yr,mo in periods:
+                last_day=(_date(yr+1,1,1) if mo==12 else _date(yr,mo+1,1))-_td(days=1)
+                # Never publish an incomplete month as a finalized month.
+                for kpi,source_kpi in [('期貨金額','期貨金額日明細'),('A類庫存','A類庫存日明細')]:
+                    if any(r['year']==yr and r['month']==mo and r['kpi']==kpi for r in monthly_rows):
+                        continue
+                    details=[r for r in daily_rows if r['year']==yr and r['month']==mo and r.get('day')==last_day.day and r['kpi']==source_kpi]
+                    if not details:continue
+                    if kpi=='期貨金額':
+                        # The published future KPI is the TOYOTA first section only.
+                        details=[r for r in details if re.fullmatch(r'(?:A\s+豐田\s*/\s*來源[134]|N\s+用品補修件\s*/\s*來源3)',str(r['item']).strip())]
+                    if not details:continue
+                    for r in details:
+                        additions.append(dict(year=yr,month=mo,warehouse='訂貨管理',category='訂貨KPI',
+                            kpi=kpi,item=('進口別 '+str(r['item']).replace('來源','') if kpi=='A類庫存' else str(r['item'])),
+                            actual=r['actual'],target=None,last=None,unit='元',source='DAILY_MONTH_END_'+str(last_day),
+                            note='日報月末實績（暫定；正式月報優先）'))
+            if additions:
+                monthly_rows=dedupe(monthly_rows+additions)
+                validate(monthly_rows,'monthly')
+                data['monthly']=monthly_rows
+                reports['daily_month_end']={'count':len(additions),'periods':sorted({f'{r["year"]}-{r["month"]:02d}' for r in additions})}
     # 先驗證所有更新，再寫檔，任何解析失敗則停止部署。
     for area,rows in data.items():
         name='ordering_daily.json' if area=='daily' else ('ordering_monthly.json' if area=='monthly' else f'{area}.json')
