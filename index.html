@@ -2871,6 +2871,25 @@ function ordRows(kpi, year=state.year){
       const covered=new Set(base.map(d=>d.month));
       ORDER_MONTHLY_REFERENCE.filter(d=>d.year===year&&d.kpi===kpi&&!covered.has(d.month)).forEach(d=>base.push(d));
     }
+    // Cross-month archival fix: month-end values from published daily snapshots.
+    // Add only a fully closed month without an existing official monthly KPI;
+    // never replace formally imported monthly numbers or target/last series.
+    if(kpi==='期貨金額' || kpi==='A類庫存'){
+      const existingMonths=new Set(base.map(d=>Number(d.month)));
+      const totalKey=kpi==='期貨金額'?'期貨金額日推移':'A類庫存日推移';
+      const completeMonths=new Map();
+      orderDailyIntegratedRows.filter(r=>r.year===year && r.kpi===totalKey).forEach(r=>{
+        const day=Number(String(r.item||'').split('/').pop());
+        const month=Number(r.month);
+        const finalDay=new Date(year,month,0).getDate();
+        if(day===finalDay && Number.isFinite(Number(r.actual))) completeMonths.set(month,Number(r.actual));
+      });
+      completeMonths.forEach((actual,month)=>{
+        if(!existingMonths.has(month)) base.push({year,month,kpi,item:'月末總額',actual,
+          target:null,last:null,unit:'元',source:'DAILY_MONTH_END',
+          note:'日報月末實績；不同於月平均，正式月報匯入後優先使用'});
+      });
+    }
     if(kpi.endsWith('日推移')){
       // v42.5：期貨與 A 類的每日總額，直接由同一份日報的第二層每日明細彙總。
       // 不再依賴另一套可能缺漏的「日推移」資料；同日已匯入總額則優先採用。
