@@ -3374,7 +3374,7 @@ function ordOpenDrill(kind){
     supply:{title:'全省供應率｜第二層商品別分析',sub:'主要商品別實績月推移｜各商品月目標虛線｜Tooltip 目標優先、去年同期備援',kpi:'全省供應率明細',unit:'%'},
     bo:{title:'BO 點數｜第二層商品別分析',sub:'主要商品別實績月推移｜無目標時 Tooltip 顯示去年同期',kpi:'BO點數明細',unit:'點'},
     future:{title:'期貨庫存金額｜第二層商品別分析',sub:'商品別＋來源別月推移｜A 的三個來源在同一圖表比較',kpi:'期貨金額',unit:'元'},
-    aclass:{title:'A類庫存金額｜第二層來源別分析',sub:'來源1／來源3／來源4實績與月目標比較｜綠色虛線為目標',kpi:'A類庫存',unit:'元'}
+    aclass:{title:'A類庫存金額｜第二層來源別分析',sub:'來源1／來源3／來源4實績與月目標比較｜正式月報優先；缺漏月以完整日報月平均補齊｜綠色虛線為目標',kpi:'A類庫存',unit:'元'}
   }[kind];
   if(!cfg)return;
   title.textContent=cfg.title; sub.textContent=cfg.sub; modal.classList.remove('hidden');
@@ -3397,7 +3397,27 @@ function ordOpenDrill(kind){
   const names=[...new Set(cur.map(groupItem).filter(x=>x&&!skip(x)))];
   const value=(rows,m,name,field='actual')=>{
     const rs=rows.filter(d=>d.month===m&&groupItem(d)===name&&d[field]!=null&&Number.isFinite(Number(d[field])));
-    return rs.length?rs.reduce((s,d)=>s+Number(d[field]),0):null;
+    if(rs.length)return rs.reduce((s,d)=>s+Number(d[field]),0);
+    // 月報來源別實績優先；缺漏時直接採用次月1日日報「附件一 Average」。
+    if(kind==='aclass'&&field==='actual'&&rows===cur){
+      const officialAverage=orderDailyIntegratedRows.filter(d=>Number(d.year)===Number(state.year)&&Number(d.month)===m&&d.kpi==='A類進口別月平均'&&String(d.item||'').trim()===name&&d.actual!=null&&Number.isFinite(Number(d.actual)));
+      const vals=[...new Set(officialAverage.map(d=>Number(d.actual)))];
+      if(vals.length===1)return vals[0];
+      if(vals.length>1)return null; // 相同來源月平均衝突時，不猜值
+    }
+    // A類：正式月報尚無來源別月實績時，僅用「已結束且每日資料齊全」的日報計算月平均。
+    // 既有月報數據優先；不以月末單日存量冒充原有月平均 KPI。
+    if(kind==='aclass'&&field==='actual'&&rows===cur){
+      const monthEnd=new Date(state.year,m,0).getDate();
+      const today=new Date();
+      const closed=state.year<today.getFullYear()||(state.year===today.getFullYear()&&m<today.getMonth()+1);
+      if(!closed)return null;
+      const daily=orderDailyIntegratedRows.filter(d=>Number(d.year)===Number(state.year)&&Number(d.month)===m&&d.kpi==='A類庫存日明細'&&String(d.item||'').trim()===name&&Number.isInteger(Number(d.day))&&d.actual!=null&&Number.isFinite(Number(d.actual)));
+      const byDay=new Map(daily.map(d=>[Number(d.day),Number(d.actual)]));
+      if(byDay.size!==monthEnd||!Array.from({length:monthEnd},(_,i)=>i+1).every(day=>byDay.has(day)))return null;
+      return [...byDay.values()].reduce((a,b)=>a+b,0)/monthEnd;
+    }
+    return null;
   };
   // V30.3｜第二層線條篩選：庫存金額／供應率／BO 以基準月份的「去年同期實績」為商品別篩選依據。
   // 對應原始黃色 Sheet 的去年同期欄：該商品別數值不為 0 才顯示；若去年同期明細尚未建檔，才退回基準月份本年實績。
@@ -3483,8 +3503,9 @@ function ordOpenDrill(kind){
       // 各小圖獨立圖例，無須使用 ECharts 全域 legend（避免三個格位互相切換）。
       const sourceColors={'來源1':'#4776d0','來源3':'#83bf62','來源4':'#f5ae36'};
       const c=sourceColors[n]||'#5470c6';
-      const y=top-17;
-      plotLegends.push({type:'group',left:col===0?'7%':'55%',top:y,silent:true,z:30,children:[
+      // 標題留在小圖左上；圖例移至圖上方中間，避開 Y 軸及左側標題。
+      const y=top-28;
+      plotLegends.push({type:'group',left:col===0?'19%':'67%',top:y,silent:true,z:30,children:[
         {type:'circle',shape:{cx:5,cy:7,r:4},style:{fill:c}},
         {type:'text',x:15,y:0,style:{text:'實績',font:'11px sans-serif',fill:'#475569'}},
         {type:'line',shape:{x1:60,y1:7,x2:88,y2:7},style:{stroke:'#65a30d',lineWidth:2,lineDash:[6,4]}},
