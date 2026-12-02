@@ -68,7 +68,7 @@ def main():
                     validate(parsed, f'daily/{path.name}')
                     dates=[]
                     for r in parsed:
-                        if r.get('kpi') in ('A類進口別月目標','A類進口別月平均'):
+                        if r.get('kpi') in ('A類進口別月目標','A類進口別月平均','期貨第一區月平均'):
                             continue  # 年度目標為月份資料，不參與日報截止日期判斷
                         y,m,d=(int(r['year']),int(r['month']),int(r['day'])) if r.get('day') is not None else map(int,r['item'].split('/'))
                         dates.append(_date(y,m,d))
@@ -121,16 +121,23 @@ def main():
                 # Select the newest validated snapshot independently for each month.
                 # The most recent December report must not erase November history.
                 by_month={}
+                annual_goals={}
+                # 月目標是跨全年的靜態資料，不可讓12月日報的目標列
+                # 覆蓋掉11月已歸檔的30天日報與正式Average。
                 for report_cutoff,report_path,parsed in sorted(candidates,key=lambda x:(x[0],x[1].name)):
                     grouped={}
                     for r in parsed:
+                        if r['kpi']=='A類進口別月目標':
+                            annual_goals[(r['year'],r['month'],r['item'])]=r
+                            continue
                         key=(int(r['year']),int(r['month']))
                         grouped.setdefault(key,[]).append(r)
                     for period,period_rows in grouped.items():
                         old=by_month.get(period)
+                        # 只按該月份實際內容選取最近快照，避免跨年目標誤覆蓋。
                         if old is None or report_cutoff>=old[0]:
                             by_month[period]=(report_cutoff,period_rows,report_path.name)
-                rows=[r for _cutoff,part,_name in by_month.values() for r in part]
+                rows=[r for _cutoff,part,_name in by_month.values() for r in part] + list(annual_goals.values())
                 accepted=[v[2] for v in by_month.values()]
                 existing=load_json(ROOT/'data'/'ordering_daily.json',{}).get('rows',[])
                 if existing:
@@ -190,40 +197,40 @@ def main():
             reports['kpi_months']={'count':len(official),'files':[p.name for p in kpi_paths]}
         else:
             print('警告：沒有正式 KPI Excel；未匯入其他統計標準的庫存月數',flush=True)
-    # Completed-month monetary KPI fallback from a verified daily Excel snapshot.
-    # Preserve pre-existing official monthly rows, history, targets and other KPIs.
+    # 月平均補齊：正式月報優先；缺漏時採用次月1日Excel的 Average。
+    # 絕不以月底「期末餘額」冒充「月平均」，避免改變KPI定義。
     if 'daily' in data:
-        from datetime import date as _date, timedelta as _td
         daily_rows=data['daily']
-        periods=sorted({(int(r['year']),int(r['month'])) for r in daily_rows})
-        monthly_rows=data.get('monthly')
-        if monthly_rows is None:
-            existing_monthly=load_json(ROOT/'data'/'ordering_monthly.json',{}).get('rows',[])
-            monthly_rows=list(existing_monthly) if existing_monthly else None
-        if monthly_rows is not None:
-            additions=[]
-            for yr,mo in periods:
-                last_day=(_date(yr+1,1,1) if mo==12 else _date(yr,mo+1,1))-_td(days=1)
-                # Never publish an incomplete month as a finalized month.
-                for kpi,source_kpi in [('期貨金額','期貨金額日明細'),('A類庫存','A類庫存日明細')]:
-                    if any(r['year']==yr and r['month']==mo and r['kpi']==kpi for r in monthly_rows):
-                        continue
-                    details=[r for r in daily_rows if r['year']==yr and r['month']==mo and r.get('day')==last_day.day and r['kpi']==source_kpi]
-                    if not details:continue
-                    if kpi=='期貨金額':
-                        # The published future KPI is the TOYOTA first section only.
-                        details=[r for r in details if re.fullmatch(r'(?:A\s+豐田\s*/\s*來源[134]|N\s+用品補修件\s*/\s*來源3)',str(r['item']).strip())]
-                    if not details:continue
-                    for r in details:
-                        additions.append(dict(year=yr,month=mo,warehouse='訂貨管理',category='訂貨KPI',
-                            kpi=kpi,item=('進口別 '+str(r['item']).replace('來源','') if kpi=='A類庫存' else str(r['item'])),
-                            actual=r['actual'],target=None,last=None,unit='元',source='DAILY_MONTH_END_'+str(last_day),
-                            note='日報月末實績（暫定；正式月報優先）'))
-            if additions:
-                monthly_rows=dedupe(monthly_rows+additions)
-                validate(monthly_rows,'monthly')
-                data['monthly']=monthly_rows
-                reports['daily_month_end']={'count':len(additions),'periods':sorted({f'{r["year"]}-{r["month"]:02d}' for r in additions})}
+        monthly_rows=list(data.get('monthly',load_json(ROOT/'data'/'ordering_monthly.json',{}).get('rows',[])))
+        additions=[]
+        for yr,mo in sorted({(int(r['year']),int(r['month'])) for r in daily_rows}):
+            for kpi,source,required in (
+                ('A類庫存','A類進口別月平均',{'來源1','來源3','來源4'}),
+                ('期貨金額','期貨第一區月平均',None)):
+                # 如正式月報已有完整的同月來源明細，不更動。
+                old=[r for r in monthly_rows if int(r['year'])==yr and int(r['month'])==mo and r['kpi']==kpi]
+                if old:continue
+                items=[r for r in daily_rows if int(r['year'])==yr and int(r['month'])==mo and r['kpi']==source]
+                if not items:continue
+                item_names={str(r['item']) for r in items}
+                if required is not None and item_names!=required:
+                    raise ValueError(f'{yr}/{mo} 的 {source} 來源數不足：{item_names}')
+                if len(item_names)!=len(items):raise ValueError(f'{yr}/{mo} {source} 重複來源')
+                for r in items:
+                    key=str(r['item'])
+                    item='進口別 '+key.replace('來源','') if kpi=='A類庫存' else key
+                    target=None
+                    if kpi=='A類庫存':
+                        target_candidates=[d['actual'] for d in daily_rows if int(d['year'])==yr and int(d['month'])==mo and d['kpi']=='A類進口別月目標' and d['item']==key]
+                        if len(set(target_candidates))==1 and target_candidates:target=target_candidates[0]
+                    additions.append(dict(year=yr,month=mo,warehouse='訂貨管理',category='訂貨KPI',
+                        kpi=kpi,item=item,actual=r['actual'],target=target,last=None,
+                        unit='元',source=r.get('source',''),note='完整月份Excel Average；正式月報優先'))
+        if additions:
+            monthly_rows=dedupe(monthly_rows+additions)
+            validate(monthly_rows,'monthly')
+            data['monthly']=monthly_rows
+            reports['daily_month_average']={'count':len(additions),'periods':sorted({f'{r["year"]}-{r["month"]:02d}' for r in additions})}
     # 先驗證所有更新，再寫檔，任何解析失敗則停止部署。
     for area,rows in data.items():
         name='ordering_daily.json' if area=='daily' else ('ordering_monthly.json' if area=='monthly' else f'{area}.json')
